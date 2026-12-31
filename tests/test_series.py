@@ -1,0 +1,217 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from cinebridge.app import create_app
+from cinebridge.engine import Engine
+from cinebridge.series import episode_candidates
+
+
+@pytest.mark.parametrize("label", ["S02E11", "第二季 第十一集", "Season 2 EP11", "S02.E11"])
+def test_episode_match(label):
+    sub = dict(title="星河", season=2, year=2026, start_episode=10, end_episode=12)
+    items = [
+        {"title": "星河", "name": f"星河.{label}.1080p", "id": "low"},
+        {"title": f"星河 {label} 2160p", "id": "best", "resolution": 2160},
+    ]
+    assert episode_candidates(sub, items) == {11: "best"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "星河 S01E10",
+        "星河 S01E12",
+        "星河 S02E11",
+        "星河 S00E11",
+        "星河外传 S01E11",
+        "星河 S01E11-E13",
+        "星河 S01E11-12",
+        "星河 S01E11E12",
+        "星河 更新至第11集",
+        "星河 第11集 合集",
+        "星河 第11集-第12集",
+        "星河 S01E11 预告",
+        "星河 S01E11 花絮",
+        "星河 S01E11 2010",
+        "星河 S01E11 Complete",
+        "星河 S01E11-12集",
+        "星河 全11集",
+    ],
+)
+def test_ignore_ambiguous_or_out_of_scope(name):
+    sub = dict(title="星河", season=1, year=2026, start_episode=11, end_episode=11)
+    assert not episode_candidates(sub, [{"name": name, "title": name, "id": "bad"}])
+
+
+@pytest.fixture
+def cue(tmp_path):
+    app = create_app(tmp_path, worker=False)
+    client = TestClient(app)
+    store = app.state.store
+    store.save_connection(
+        dict(id="native", kind="p115", name="115", config={"cookie": "private", "root": "/我的影视"})
+    )
+    return client, store, app.state.engine
+
+
+def add(client, **kwargs):
+    body = {"title": "星河", "start_episode": 11, **kwargs}
+    response = client.post("/api/series", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def seed(store, name, n):
+    store.cache_resource(dict(title=name, name=name, magnet=f"magnet:?xt=urn:btih:{n:040x}"), "import")
+
+
+def test_follow_new_release_late_gap_and_restart(cue):
+    client, store, engine = cue
+    sid = add(client)
+    seed(store, "星河 第10集", 10)
+    seed(store, "星河 EP12 1080p", 12)
+    engine.scan_series()
+    assert len(store.tasks()) == 1
+    task = store.tasks()[0]
+    assert task["downloader_id"] == "native"
+    assert task["folder"].startswith("/我的影视/星河/Season 01/星河 S01E12")
+    store.update_task(task["id"], status="completed")
+    store.delete_task(task["id"])
+    seed(store, "星河 第12集 4K", 112)
+    seed(store, "星河 S01E11", 11)
+    engine = Engine(store)
+    engine.scan_series()
+    assert not store.tasks()  # scheduled cooldown
+    assert client.post(f"/api/series/{sid}/check").is_success
+    engine.scan_series()
+    assert [t["title"] for t in store.tasks()] == ["星河 S01E11"]
+    assert client.get("/api/cue/state").json()["series"][0]["episodes"] == [
+        {"episode": 11, "status": "queued", "task_id": store.tasks()[0]["id"]},
+        {"episode": 12, "status": "completed", "task_id": None},
+    ]
+
+
+def test_pause_mode_delete_and_race(cue, monkeypatch):
+    client, store, engine = cue
+    sid = add(client)
+    seed(store, "星河 第11集", 11)
+    assert client.post("/api/series", json={"title": " 星河 "}).status_code == 400
+    assert client.post("/api/series", json={"title": "星河", "season": 0}).status_code == 422
+    assert (
+        client.post("/api/series", json={"title": "另一部", "start_episode": 5, "end_episode": 4}).status_code
+        == 400
+    )
+    client.post(f"/api/series/{sid}/pause")
+    engine.scan_series()
+    assert not store.tasks()
+    client.post(f"/api/series/{sid}/resume")
+    store.set_setting("mode", "magnet")
+    engine.scan_series()
+    assert not store.tasks()
+    store.set_setting("mode", "115")
+    resolve = engine.resolve
+
+    def stop_during_resolve(rid):
+        client.delete(f"/api/series/{sid}")
+        return resolve(rid)
+
+    monkeypatch.setattr(engine, "resolve", stop_during_resolve)
+    engine.scan_series()
+    assert not store.tasks()
+    assert not client.get("/api/cue/state").json()["series"]
+
+
+def test_scan_and_verify_115(cue):
+    client, store, engine = cue
+    sid = add(client, end_episode=12)
+    seed(store, "星河 第11集", 11)
+    seed(store, "星河 第12集", 12)
+    seed(store, "星河 第13集", 13)
+    submissions = []
+
+    class Remote:
+        def prepare(self, folder):
+            pass
+
+        def submit(self, magnet, folder):
+            submissions.append(folder)
+
+        def status(self, info_hash, folder):
+            return {"status": "finished"}
+
+        def media_files(self, folder):
+            return [{"name": "episode.mkv", "size": 100}]
+
+    engine.downloader_factory = lambda c: Remote()
+    engine.scan_series()
+    engine.tick()
+    client.post(f"/api/series/{sid}/check")
+    engine.scan_series()
+    engine.tick()
+    assert len(submissions) == 2
+    assert all(t["status"] == "completed" for t in store.tasks())
+    assert client.get("/api/cue/state").json()["series"][0]["finished"]
+    assert client.delete(f"/api/series/{sid}").is_success
+    assert len(store.tasks()) == 2
+
+
+def test_unbind_and_demo(cue, tmp_path):
+    client, store, engine = cue
+    add(client)
+    store.unbind_p115()
+    assert not client.get("/api/cue/state").json()["series"][0]["enabled"]
+    assert client.post("/api/series", json={"title": "另一部"}).status_code == 400
+    demo = TestClient(create_app(tmp_path / "demo", worker=False, demo_mode=True))
+    assert demo.post("/api/series", json={"title": "星河"}).status_code == 403
+
+
+def test_failed_resolves_do_not_block_future_episodes(cue, monkeypatch):
+    client, store, engine = cue
+    sid = add(client, start_episode=1)
+    for ep in range(1, 17):
+        seed(store, f"星河 S01E{ep:02d}", ep)
+    resolve = engine.resolve
+
+    def unreliable(rid):
+        magnet = resolve(rid)
+        if int(magnet[-40:], 16) <= 10:
+            raise RuntimeError("private upstream message")
+        return magnet
+
+    monkeypatch.setattr(engine, "resolve", unreliable)
+    engine.scan_series()
+    assert not store.tasks()
+    assert "private" not in store.series()[0]["message"]
+    client.post(f"/api/series/{sid}/check")
+    engine.scan_series()
+    assert len(store.tasks()) == 5
+    assert {e["episode"] for e in store.series()[0]["episodes"]} == set(range(11, 16))
+
+
+def test_failed_cancelled_and_unknown_are_not_resubmitted(cue):
+    client, store, engine = cue
+    sid = add(client)
+    for ep in range(11, 14):
+        seed(store, f"星河 EP{ep}", ep)
+    engine.scan_series()
+    for task, status in zip(store.tasks(), ("failed", "needs_review", "cancelled"), strict=True):
+        store.update_task(task["id"], status=status)
+    client.post(f"/api/series/{sid}/check")
+    engine.scan_series()
+    assert sorted(t["status"] for t in store.tasks()) == ["cancelled", "failed", "needs_review"]
+
+
+def test_unlabelled_season_only_matches_first():
+    item = dict(name="Night.Signal.EP07.1080p", title="Night Signal", id="episode")
+    sub = dict(title="Night Signal", season=2, year=None, start_episode=1, end_episode=None)
+    assert episode_candidates(sub, [item]) == {}
+    assert episode_candidates(dict(sub, season=1), [item]) == {7: "episode"}
+
+
+def test_same_magnet_is_not_two_episodes(cue):
+    client, store, engine = cue
+    add(client)
+    seed(store, "星河 S01E11", 11)
+    seed(store, "星河 S01E12", 11)
+    engine.scan_series()
+    assert len(store.tasks()) == len(store.series()[0]["episodes"]) == 1
