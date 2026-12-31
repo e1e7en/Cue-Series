@@ -1,0 +1,27 @@
+# Modified for Cue-Series on Synology DSM.
+version: "3.8"
+services:
+  cinebridge:
+    image: ghcr.io/e1e7en/cue-series:latest
+    init: true
+    restart: unless-stopped
+    ports:
+      - "8766:8766"
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - cinebridge-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+volumes:
+  cinebridge-data: {}

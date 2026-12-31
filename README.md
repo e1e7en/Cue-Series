@@ -2,7 +2,15 @@
 
 在群晖或其他 Docker 设备上订阅电视剧，让 Cue 按季、按集检查新资源并提交到 115 网盘。此项目基于 [Mukicheung/Cue v2.1.0](https://github.com/Mukicheung/Cue/tree/f20856dcb2d050d50b041ed569a000adc5fd8cb6) 修改，由社区独立维护。
 
-## 快速开始
+## 群晖直接拉取镜像
+
+下载 [docker-compose.yml](https://raw.githubusercontent.com/e1e7en/Cue-Series/main/deploy/synology/docker-compose.yml)，或复制[配置内容](deploy/synology/docker-compose.yml)。在 Container Manager → 项目 → 新增中选择项目目录，上传配置或粘贴到编辑器，完成后启动。无需下载源码。镜像 `ghcr.io/e1e7en/cue-series:latest` 支持 Linux amd64 和 arm64。
+
+打开 `http://群晖IP:8766`，进入设置，扫码绑定 115 并选好目录。在「列表 / 任务 → 自动追剧」中填写剧名、季号、起追集数，可选填年份和本季总集数。已有前 10 集就从第 11 集开始。
+
+已有部署请先参考[数据保留与更新说明](SERIES.md)，沿用原项目和数据卷。镜像构建进度可在 [GitHub Actions](https://github.com/e1e7en/Cue-Series/actions/workflows/publish-image.yml) 查看。
+
+## 从源码构建
 
 下载仓库源码并解压。在群晖 Container Manager 中新增项目，选择直接包含 `Dockerfile` 和 `docker-compose.yml` 的目录，使用已有的 YAML 文件构建并启动。也可以在该目录运行以下命令。
 
@@ -11,9 +19,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-首次构建需要访问 Docker Hub 和 PyPI。打开 `http://群晖IP:8766`，进入设置，扫码绑定 115 并选好目录。在「列表 / 任务 → 自动追剧」中填写剧名、季号、起追集数，可选填年份和本季总集数。已有前 10 集就从第 11 集开始。
-
-部署、升级和故障排查见 [群晖使用说明](SERIES.md)。请从本仓库构建，上游的镜像、安装脚本和桌面安装包不含追剧改动。
+首次本地构建需要访问 Docker Hub 和 PyPI。部署、升级和故障排查见 [群晖使用说明](SERIES.md)。上游的镜像、安装脚本和桌面安装包不含追剧改动。
 
 ## 追剧规则
 

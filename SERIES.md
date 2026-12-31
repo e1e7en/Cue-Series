@@ -2,7 +2,25 @@
 
 基于 Mukicheung/Cue v2.1.0（f20856d）的本地修改版。通过现有片源检索带集号的单集，由 Cue 原生 115 连接提交离线任务，完成后核验媒体文件。使用前请确认你有权获取相应内容。
 
-## 在群晖上启动
+## 群晖直接拉取镜像
+
+新建项目时下载 [直拉版 docker-compose.yml](https://raw.githubusercontent.com/e1e7en/Cue-Series/main/deploy/synology/docker-compose.yml)。在 Container Manager → 项目 → 新增里输入项目名 `cue-series`，选择一个空目录，上传该文件或粘贴文件内容。启动后访问 `http://群晖IP:8766`。如果端口已被占用，可把 `8766:8766` 改为 `8767:8766`，再用 8767 访问。
+
+### 数据保留与更新
+
+如果已经使用本项目根目录的源码版配置，先备份完整的 `/data`，然后在原项目的 YAML 编辑器中把 `build: .` 改成 `image: ghcr.io/e1e7en/cue-series:latest`，保留原服务名、项目名和卷映射并重新部署。不要删除项目或数据卷。切换自其他部署时要核实原来的实际挂载位置。
+
+使用命令行更新直拉版时，在仅存放直拉版配置的项目目录中执行以下命令。
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+升级前请备份数据。仅重启容器不会拉取更新。发布流程在两个平台都通过启动检查后才更新 `latest`。如需锁定版本，可将 `latest` 改为 `sha-<镜像构建时的完整提交号>`。
+
+## 在群晖上从源码构建
 
 1. 将压缩包解压到群晖，例如 `/volume1/docker/cue-series`。进入包含 `docker-compose.yml`、`Dockerfile`、`requirements.lock` 和 `cinebridge` 的目录。首次构建需要联网获取 Python 基础镜像和依赖。
 2. 在 Container Manager 的「项目」中使用本目录的 Compose 文件构建并启动。也可通过 SSH 在该目录执行以下命令。
