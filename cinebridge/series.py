@@ -42,6 +42,12 @@ def episode_candidates(sub, items):
     groups = defaultdict(list)
     for item in items:
         fields = {key: unicodedata.normalize("NFKC", str(item.get(key) or "")) for key in ("name", "title")}
+        if item.get("format") == "115share":
+            if normalize(sub["title"]) not in normalize(fields["name"]):
+                continue
+            # A pack label on a parent directory does not make its individual files packs.
+            parent, sep, leaf = fields["name"].rpartition("/")
+            fields["name"] = re.sub(r"全\s*\d{1,4}[集话]|完结", "", parent) + sep + leaf
         text = " / ".join(fields.values())
         if _FULL_PACK_RE.search(text) or _SKIP.search(text):
             continue

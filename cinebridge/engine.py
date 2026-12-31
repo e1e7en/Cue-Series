@@ -23,6 +23,7 @@ from .connectors import (
     safe_poster_url,
 )
 from .core import is_safe_user_error, normalize_magnet, safe_folder
+from .juying import JuyingSource
 from .p115 import P115AuthError, P115Direct
 from .series import episode_candidates, series_identity
 
@@ -78,7 +79,15 @@ class Engine:
             "enabled": True,
         }
 
+    def _share_drive(self):
+        for drive in self.store.connections(private=True):
+            if drive["kind"] == "p115" and drive["enabled"]:
+                return self.downloader_factory(drive)
+        raise ValueError("聚影需要先扫码绑定 115")
+
     def source(self, connection):
+        if connection["kind"] == "juying":
+            return JuyingSource(connection["config"], self._share_drive)
         return {"alist": AlistSource, "json": JsonSource, "rss": RssSource, "gateway": GatewaySource}[connection["kind"]](
             connection["config"]
         )
@@ -91,7 +100,7 @@ class Engine:
             for c in self.store.connections(private=True)
             if c["kind"] not in DRIVE_KINDS and c["enabled"]
         ]
-        if self.default_gateway and all(c["kind"] == "rss" for c in active_sources):
+        if self.default_gateway and all(c["kind"] in ("rss", "juying") for c in active_sources):
             active_sources.append(self._builtin_source_conn())
         if not active_sources:
             return {"items": results, "errors": errors}
@@ -115,13 +124,13 @@ class Engine:
         query_variants = [compact_q, q_clean] if compact_q != q_clean else [q_clean]
 
         remote_items = []
-        for c in active_sources:
+        for c in sorted(active_sources, key=lambda c: c["kind"] != "juying"):
             source = self.source(c)
             merged_raw = []
             seen_refs = set()
             last_exc: Exception | None = None
             try:
-                variants = query_variants
+                variants = [q_clean] if c["kind"] == "juying" else query_variants
                 if c["kind"] == "gateway" and extra and len(extra) <= 100:
                     variants = [*variants, extra]
                 for idx_q, qv in enumerate(variants):
@@ -143,7 +152,9 @@ class Engine:
                     if not extra and idx_q == 0 and len(merged_raw) >= 5:
                         break
                 if merged_raw:
-                    remote_items.extend(self.store.cache_resources(merged_raw, c["id"]))
+                    for result in self.store.cache_resources(merged_raw, c["id"]):
+                        result.pop("_share", None)
+                        remote_items.append(result)
                 elif last_exc is not None:
                     raise last_exc
             except Exception as exc:
@@ -169,10 +180,21 @@ class Engine:
         results.extend(remote_items)
         return {"items": results, "errors": errors}
 
+    def _transfer(self, rid, drive):
+        item = self.store.resource(rid)
+        if not item or item.get("format") != "115share":
+            return self.resolve(rid), None
+        source = self.store.connection(item["source_id"])
+        if not source or not source["enabled"] or source["kind"] != "juying" or drive["kind"] != "p115":
+            raise ValueError("转存需要启用聚影并扫码绑定 115")
+        return "", json.loads(self.store.cipher.decrypt(item["_share"].encode()))
+
     def resolve(self, rid):
         item = self.store.resource(rid)
         if not item:
             raise ValueError("资源不存在，请重新搜索")
+        if item.get("format") == "115share":
+            raise ValueError("聚影分享仅支持转存至 115")
         if item.get("magnet"):
             norm_mag, _ = normalize_magnet(item["magnet"])
             return norm_mag
@@ -208,7 +230,8 @@ class Engine:
         c = self.store.connection(downloader_id, private=True)
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             raise ValueError("请选择有效资源和已启用的 115 连接")
-        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/Cue影音"))
+        magnet, share = self._transfer(rid, c)
+        return self.store.enqueue(item["title"], magnet, c["id"], c["config"].get("root", "/Cue影音"), share=share)
 
     def tick(self):
         with self._tick_lock:
@@ -256,6 +279,13 @@ class Engine:
                     self.store.update_task(task["id"], status="failed", message=msg)
             else:
                 try:
+                    if task.get("format") == "115share":
+                        if connection["kind"] != "p115":
+                            raise ValueError("聚影分享仅支持原生 115")
+                        share = json.loads(self.store.cipher.decrypt(task["magnet"][6:].encode()))
+                        remote.receive_share(*share, task["folder"])
+                        self.store.update_task(task["id"], status="downloaded", message="已转存，等待文件验证")
+                        continue
                     remote.submit(task["magnet"], task["folder"])
                     with self.lock:
                         self.store.update_task(
@@ -298,7 +328,10 @@ class Engine:
                         remotes_cache[did] = (remote, connection)
                     else:
                         remote, connection = remote_entry
-                    status = remote.status(task["info_hash"], task["folder"])
+                    if task.get("format") == "115share":
+                        status = {"status": "finished"}
+                    else:
+                        status = remote.status(task["info_hash"], task["folder"])
                     if status["status"] == "finished" or task["status"] == "downloaded":
                         self._safe_update_polled_task(
                             task["id"], status="downloaded", progress=100, message="下载完成，正在验证媒体文件"
@@ -726,6 +759,14 @@ class Engine:
             specific = f"{item['title']} {item['year']}" if item["year"] else ""
             search_res = self.search(item["title"], fresh=True, extra=specific)
             items_found = search_res.get("items") or []
+            pref = sub.get("downloader_id")
+            allow_shares = want_auto_dl and native and (pref not in drive_ids or pref in native)
+            items_found = [
+                x for x in items_found if x.get("format") != "115share"
+                or (allow_shares and normalize(item["title"]) in normalize(x["name"])
+                    and not re.search(r"预告|花絮|特辑|解说|trailer|sample|extras?", x["name"], re.I)
+                    and not re.search(r"第.{1,4}[集话]|S[0-9]+E[0-9]+|EP[0-9]+", x["name"], re.I))
+            ]
             had_error = bool(search_res.get("errors")) and not items_found
             short_retry_ts = now - 6 * 3600 + 180
             candidate = choose_candidate(
@@ -824,13 +865,13 @@ class Engine:
                 break
             cursor = ep
             try:
-                magnet = self.resolve(candidates[ep])
+                magnet, share = self._transfer(candidates[ep], drive)
             except Exception:
                 errors = True
                 continue
             task = self.store.enqueue(
                 f"{title} S{season:02d}E{ep:02d}", magnet, drive["id"], folder,
-                series_id=sub["id"], episode=ep,
+                series_id=sub["id"], episode=ep, share=share,
                 quality=sub["quality"], subtitles=sub["subtitles"],
             )
             if task:

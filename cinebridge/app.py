@@ -390,7 +390,7 @@ class Model(BaseModel):
 class Connection(Model):
     id: str | None = None
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["alist", "json", "rss", "cd2", "gateway", "p115"]
+    kind: Literal["alist", "json", "rss", "juying", "cd2", "gateway", "p115"]
     config: dict[str, str]
     enabled: bool = True
 
@@ -1740,6 +1740,10 @@ def create_app(
             return _err_out("未在当前画面识别到电影或剧集名称，请切到有片名的画面重试")
 
         def _execute_shortcut():
+            drive = None if is_demo else _active_drive()
+            saved_mode = "" if is_demo else store.get_setting("mode", "")
+            mode = "magnet" if is_demo else (saved_mode or ("115" if drive else "magnet"))
+            can_transfer = auto_enq and mode == "115" and drive and drive["kind"] == "p115"
             chosen = None
             matched_query = ""
             last_err = ""
@@ -1750,6 +1754,8 @@ def create_app(
                     if res.get("errors"):
                         last_err = res["errors"][0].get("message") or ""
                     continue
+                if not can_transfer:
+                    items = [x for x in items if x.get("format") != "115share"]
                 strict = choose_candidate(cand, None, items)
                 if strict:
                     chosen = strict
@@ -1761,10 +1767,6 @@ def create_app(
             clean_title = clean_folder_title(chosen.get("title") or matched_query)
             res_num = int(chosen.get("resolution") or 0)
             res_label = "4K UHD" if res_num >= 2160 else (f"{res_num}P" if res_num >= 720 else "高清")
-            drive = None if is_demo else _active_drive()
-            saved_mode = "" if is_demo else store.get_setting("mode", "")
-            mode = "magnet" if is_demo else (saved_mode or ("115" if drive else "magnet"))
-
             if not is_demo and auto_enq and mode == "115" and drive:
                 try:
                     task = engine.enqueue_resource(chosen["id"], drive["id"])

@@ -980,6 +980,7 @@
       const bSub = /中文字幕|中字|简繁|双语|杜比视界|dovi/i.test(b.name || "") ? 1 : 0;
       if (aSub !== bSub) return bSub - aSub;
 
+      if ((a.format === "115share") !== (b.format === "115share")) return a.format === "115share" ? -1 : 1;
       // 5) 合理体积排序
       return parseSizeBytes(b) - parseSizeBytes(a);
     });
@@ -2671,7 +2672,13 @@
           secondaryBtn = `<button type="button" class="text-link" data-action="open-magnet" data-rid="${esc(it.id)}"${magAttr}>下载器打开 ›</button>`;
         }
 
-        const displayTitle = formatSearchDisplayTitle(it);
+        if (it.format === "115share") {
+          badges.unshift('<span class="badge blue">聚影 · 115 分享</span>');
+          secondaryBtn = "";
+          if (mode !== "115") primaryBtn = '<span class="badge">请切换至 115 模式</span>';
+          else if (has115 && !matchedTask) primaryBtn = primaryBtn.replace("存 115", "转存此文件");
+        }
+        const displayTitle = it.format === "115share" ? it.name : formatSearchDisplayTitle(it);
         return `
           <li class="row-item" data-row-rid="${esc(it.id)}">
             <div class="row-main">
@@ -3444,6 +3451,7 @@
         if (el) el.value = val;
       }
     }
+    syncSourceFields();
     if (typeof snap.doubanEnabled === "boolean") {
       const chk = $("#settings-douban-enabled", dialogContent);
       if (chk) chk.checked = snap.doubanEnabled;
@@ -3819,7 +3827,8 @@ volumes:
               <form id="add-source-form" class="stack">
                 <label class="field-label" for="src-kind">新增自定义片源</label>
                 <select id="src-kind" class="select">
-                  <option value="gateway">云端搜索网关（推荐）</option>
+                  <option value="juying">聚影 · 115 分享转存（个人 API Key）</option>
+                  <option value="gateway" selected>云端搜索网关（推荐）</option>
                   <option value="alist">AList / OpenList</option>
                   <option value="rss">RSS 2.0 更新源（直连磁力，地址不含参数）</option>
                   <option value="json">JSON 订阅清单</option>
@@ -4067,7 +4076,7 @@ volumes:
     if (!filtered.length) return;
     const queue = [];
     for (const it of filtered) {
-      if (it.id && !getCachedMagnetSync(it.id)) {
+      if (it.format !== "115share" && it.id && !getCachedMagnetSync(it.id)) {
         queue.push(it.id);
         if (queue.length >= 16) break;
       }
@@ -5012,7 +5021,7 @@ volumes:
       const kind = $("#src-kind").value;
       const url = $("#src-url").value.trim();
       const token = $("#src-token").value.trim();
-      const name = $("#src-name").value.trim() || "默认片源";
+      const name = $("#src-name").value.trim() || (kind === "juying" ? "聚影" : "默认片源");
       const config = { url };
       if (token) config.token = token;
       if (kind === "alist") config.root = "/";
@@ -5078,7 +5087,23 @@ volumes:
     }
   });
 
+  function syncSourceFields() {
+    const kind = $("#src-kind");
+    if (!kind) return;
+    const ju = kind.value === "juying";
+    const url = $("#src-url");
+    url.disabled = ju;
+    if (ju) url.value = "https://www.jying.top";
+    else if (url.value === "https://www.jying.top") url.value = "";
+    $("#src-token").required = ju;
+    $("#src-token").placeholder = ju ? "聚影个人 API Key（必填）" : "访问令牌（可选）";
+  }
+
   document.addEventListener("change", async (e) => {
+    if (e.target.id === "src-kind") {
+      $("#src-token").value = "";
+      syncSourceFields();
+    }
     if (e.target.id === "qr-channel-select") {
       const nextChannel = e.target.value || "alipaymini";
       await startQrLogin(state.qrScope || "settings", nextChannel);

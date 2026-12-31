@@ -1130,7 +1130,8 @@ def choose_candidate(title, year, candidates, allow_single_episode: bool = True)
         sz = _extract_size_bytes(r)
         # 单文件 4K 倾向合理高码率体积（4GB~65GB 优先于超大或未知 0 字节）
         reasonable_size = 1 if (4 * 1024**3 <= sz <= 65 * 1024**3) else (0 if sz > 0 else -1)
-        return (not_raw_disc, not_single_ep, res, exact_year, has_cn_sub, has_hdr_dv, reasonable_size, sz)
+        return (not_raw_disc, not_single_ep, res, exact_year, has_cn_sub, has_hdr_dv,
+                r.get("format") == "115share", reasonable_size, sz)
 
     return max(eligible, key=rank_key)
 

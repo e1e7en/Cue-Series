@@ -374,3 +374,97 @@ def test_gateway_next_episode(cue, monkeypatch):
     engine.scan_series()
     assert calls == ["星河", "星河 S01E11"]
     assert [t["title"] for t in store.tasks()] == ["星河 S01E11"]
+
+
+def test_juying_incremental(cue, monkeypatch):
+    import httpx
+
+    from cinebridge.juying import JuyingSource
+    from cinebridge.p115 import P115Direct
+
+    client, store, engine = cue
+    assert not any(c["kind"] == "juying" for c in store.connections())
+    res = client.post("/api/connections", json={
+        "kind": "juying", "name": "聚影", "config": {"url": "https://other.invalid", "token": "local-key"}
+    })
+    assert res.is_success and "local-key" not in res.text
+    assert res.json()["config"]["url"] == "https://www.jying.top"
+    sid = add(client, quality="1080", subtitles="zh")
+    rows = [{"fid": "11", "n": "星河.S01E11.1080p.中字.mkv"},
+            {"fid": "12", "n": "星河.S01E12.720p.中字.mp4"},
+            {"fid": "13", "n": "星河.S01E13.1080p.mkv"},
+            {"fid": "14", "n": "星河.S01E14.1080p.中字.txt"}]
+    received = []
+
+    def handle(request):
+        url = request.url
+        if url.host == "www.jying.top":
+            assert request.headers["X-API-Key"] == "local-key" and "cookie" not in request.headers
+            if url.path == "/api/read/v1/movies/":
+                assert url.params["q"] == "星河"
+                return httpx.Response(200, json={"results": [{"title": "星河", "id": 3, "release_year": 2026}]})
+            assert url.path == "/api/read/v1/movie/3/resources/"
+            return httpx.Response(200, json={"resources": [
+                {"share_link": "https://115.com.evil.invalid/s/abcdef?password=K8cQ"},
+                {"share_link": "https://115.com/s/abcdef", "extraction_code": "K8cQ"}
+            ]})
+        assert url.host == "webapi.115.com" and "X-API-Key" not in request.headers
+        if url.path == "/share/snap":
+            assert url.params["receive_code"] == "K8cQ"
+            batch = rows if url.params["cid"] == "9" else [{"cid": "9", "n": "星河 全24集"}]
+            return httpx.Response(200, json={"state": True, "data": {"list": batch}})
+        assert url.path == "/share/receive"
+        received.append(request.content)
+        return httpx.Response(200, json={"state": True})
+
+    transport = httpx.MockTransport(handle)
+    orig = JuyingSource.__init__
+
+    def setup(self, config, factory):
+        orig(self, config, factory)
+        headers = self.http.headers
+        self.http.close()
+        self.http = httpx.Client(headers=headers, transport=transport)
+
+    monkeypatch.setattr(JuyingSource, "__init__", setup)
+    monkeypatch.setattr(P115Direct, "prepare", lambda self, folder: "777")
+    monkeypatch.setattr(P115Direct, "media_files", lambda self, folder: ["episode.mkv"])
+    with httpx.Client(transport=transport) as http:
+        engine.downloader_factory = lambda c: P115Direct(c["config"], http=http)
+        result = client.get("/api/search", params={"q": "星河"})
+        assert len(result.json()["items"]) == 3, result.text
+        assert not any(x in result.text for x in ("K8cQ", "_share", "local-key", "/s/abcdef"))
+        engine.scan_series()
+        assert len(store.tasks()) == 1
+        engine.tick()
+        assert store.tasks()[0]["status"] == "completed"
+        assert len(received) == 1 and b"file_id=11" in received[0] and b"cid=777" in received[0]
+        rows.append({"fid": "22", "n": "星河.S01E12.1080p.中字.mkv"})
+        client.post(f"/api/series/{sid}/check")
+        engine.scan_series()
+        engine.tick()
+        assert len(received) == 2 and b"file_id=22" in received[1]
+        assert all(t["magnet"] == "" for t in store.tasks())
+        assert "K8cQ" not in client.get("/api/cue/state").text
+        rid = result.json()["items"][0]["id"]
+        assert client.post("/api/tasks", json={"resource_id": rid}).is_success
+        engine.tick()
+        assert len(received) == 2
+
+
+def test_juying_failure_keeps_gateway(cue, monkeypatch):
+    from cinebridge.connectors import GatewaySource
+    from cinebridge.juying import JuyingSource
+
+    _, store, engine = cue
+    store.save_connection({"kind": "juying", "name": "聚影", "config": {"token": "demo-key"}})
+    engine.default_gateway = "https://example.org"
+    monkeypatch.setattr(JuyingSource, "read", lambda *a, **kw: [{"id": "1", "title": "星河"}])
+    monkeypatch.setattr(GatewaySource, "search", lambda *a: [{"title": "星河", "ref": "123"}])
+    def unavailable(c):
+        raise ValueError("115 未登录")
+
+    engine.downloader_factory = unavailable
+    result = engine.search("星河")
+    assert result["items"][0]["ref"] == "123"
+    assert result["errors"][0]["source"] == "聚影"

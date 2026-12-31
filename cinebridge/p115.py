@@ -334,6 +334,51 @@ class P115Direct:
     def prepare(self, folder: str) -> str:
         return self._resolve_cid(normalize_cloud_path(folder, default="/"), create=True)
 
+    def share_files(self, share_code, receive_code):
+        """Bound the number of requests even for very large shared folders."""
+        pending = [("0", "", 0)]
+        visited = set()
+        files = []
+        for _ in range(8):
+            if not pending:
+                break
+            cid, prefix, offset = pending.pop(0)
+            if (cid, offset) in visited:
+                continue
+            visited.add((cid, offset))
+            r = self.http.get("https://webapi.115.com/share/snap", follow_redirects=False, params={
+                "share_code": share_code, "receive_code": receive_code,
+                "cid": cid, "limit": 100, "offset": offset,
+            })
+            obj = self._parse_json(r, "查看分享")
+            if not obj.get("state"):
+                raise ValueError("无法访问 115 分享")
+            data = obj["data"]
+            rows = data["list"]
+            for row in rows:
+                name = str(row.get("n") or row.get("file_name") or "").replace("/", "_")
+                path = prefix + name
+                if not name or len(path) > 500:
+                    continue
+                fid = str(row.get("fid") or row.get("file_id") or "")
+                child = str(row.get("cid") or row.get("category_id") or "")
+                if fid and fid != "0":
+                    if fid.isdecimal() and any(name.lower().endswith(ext) for ext in MEDIA_EXTS):
+                        files.append((fid, path, int(row.get("s") or row.get("file_size") or 0)))
+                elif child.isdecimal() and child != "0":
+                    pending.append((child, path + "/", 0))
+            if rows and offset + len(rows) < int(data.get("count") or len(rows)):
+                pending.append((cid, prefix, offset + len(rows)))
+        return files
+
+    def receive_share(self, share_code, receive_code, fid, folder):
+        cid = self.prepare(folder)
+        response = self.http.post("https://webapi.115.com/share/receive", follow_redirects=False, data={
+            "share_code": share_code, "receive_code": receive_code, "file_id": fid, "cid": cid,
+        })
+        if not self._parse_json(response, "转存分享").get("state"):
+            raise ValueError("115 分享转存失败，请检查登录、分享有效期和剩余空间")
+
     def submit(self, magnet: str, folder: str) -> None:
         canonical_magnet, _ = normalize_magnet(magnet)
         cid = self._resolve_cid(normalize_cloud_path(folder, default="/"), create=True)

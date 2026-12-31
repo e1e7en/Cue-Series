@@ -638,7 +638,7 @@ class Store:
 
         cid = obj.get("id") or uuid.uuid4().hex
         kind = obj["kind"]
-        if kind not in ("alist", "json", "rss", "cd2", "gateway", "p115"):
+        if kind not in ("alist", "json", "rss", "juying", "cd2", "gateway", "p115"):
             raise ValueError("未知连接类型")
         with self.write_db() as db:
             config = dict(obj.get("config", {}))
@@ -654,6 +654,11 @@ class Store:
                         for field in ("token",) if kind == "gateway" else ("token", "username", "password"):
                             if not config.get(field):
                                 config[field] = old["config"].get(field, "")
+            if kind == "juying":
+                token = config.get("token", "").strip()
+                if not token or not re.fullmatch(r"[!-~]{1,512}", token):
+                    raise ValueError("请填写聚影个人 API Key")
+                config = {"url": "https://www.jying.top", "token": token}
             if kind == "p115":
                 if not config.get("cookie"):
                     raise ValueError("请先用 115 App 扫码登录")
@@ -796,8 +801,13 @@ class Store:
             )
 
     def enqueue(self, title, magnet, downloader_id, root, *, series_id=None, episode=None,
-                quality="auto", subtitles="auto"):
-        canonical_magnet, h = normalize_magnet(magnet)
+                quality="auto", subtitles="auto", share=None):
+        if share:
+            code, _, fid = share
+            h = hashlib.sha256(f"115:{code}:{fid}".encode()).hexdigest()
+            canonical_magnet = "share:" + self.cipher.encrypt(json.dumps(share).encode()).decode()
+        else:
+            canonical_magnet, h = normalize_magnet(magnet)
         if not isinstance(root, str) or not root.startswith("/") or ".." in root.split("/") or "\\" in root:
             raise ValueError("目标目录须为绝对云盘路径")
         norm_root = normalize_cloud_path(root, default="/")
@@ -914,8 +924,12 @@ class Store:
         return p115_ids
 
     @staticmethod
-    def _decode_task(row):
+    def _decode_task(row, private=False):
         out = dict(row)
+        if out["magnet"].startswith("share:"):
+            out["format"] = "115share"
+            if not private:
+                out["magnet"] = ""
         try:
             files = json.loads(out["files"])
             out["files"] = files if isinstance(files, list) else []
@@ -953,7 +967,7 @@ class Store:
                 return None
             db.execute("UPDATE tasks SET status='submitting',updated=? WHERE id=?", (time.time(), row[0]))
             claimed = db.execute("SELECT * FROM tasks WHERE id=?", (row[0],)).fetchone()
-        return self._decode_task(claimed) if claimed else None
+        return self._decode_task(claimed, private=True) if claimed else None
 
     def recover(self):
         with self.write_db() as db:
@@ -961,9 +975,10 @@ class Store:
                 "UPDATE tasks SET status='needs_review',message='服务重启，正在核对远端提交结果' WHERE status='submitting'"
             )
 
-    @staticmethod
-    def _prepare_resource(item, source_id, now):
+    def _prepare_resource(self, item, source_id, now):
         value = dict(item, source_id=source_id)
+        if "_share" in value:
+            value["_share"] = self.cipher.encrypt(json.dumps(value["_share"]).encode()).decode()
         raw_mag = value.get("magnet")
         if isinstance(raw_mag, str) and raw_mag.strip()[:8].lower() == "magnet:?":
             with contextlib.suppress(ValueError):
