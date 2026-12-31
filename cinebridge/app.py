@@ -399,10 +399,16 @@ class CueModeBody(Model):
     setup_done: bool = True
 
 
+Quality = Literal["auto", "2160", "1080", "720", "2160_1080", "1080_720"]
+Subtitles = Literal["auto", "zh"]
+
+
 class CueDoubanBody(Model):
     input: str = Field(min_length=1, max_length=1000)
     enabled: bool = True
     auto_series: bool | None = None
+    quality: Quality | None = None
+    subtitles: Subtitles | None = None
 
 
 class QrStartBody(Model):
@@ -454,7 +460,12 @@ class RemoteAccessBody(Model):
     password: str = Field(default="", max_length=256)
 
 
-class SeriesBody(Model):
+class SeriesPreferences(Model):
+    quality: Quality = "auto"
+    subtitles: Subtitles = "auto"
+
+
+class SeriesBody(SeriesPreferences):
     title: str = Field(min_length=1, max_length=80)
     season: int = Field(default=1, ge=1, le=99)
     year: int | None = Field(default=None, ge=1900, le=2100)
@@ -1083,6 +1094,18 @@ def create_app(
         engine.wake()
         return {"id": sid}
 
+    @app.post("/api/series/{sid}/quality")
+    def series_quality(sid: str, body: SeriesPreferences):
+        _guard_demo()
+        with store.write_db() as db:
+            if not db.execute(
+                "UPDATE series SET quality=?, subtitles=?, last_scan=0, scan_after=0, message='' WHERE id=?",
+                (body.quality, body.subtitles, sid),
+            ).rowcount:
+                raise ValueError("追剧订阅不存在")
+        engine.wake()
+        return {"ok": True}
+
     @app.post("/api/series/{sid}/{action}")
     def series_action(sid: str, action: Literal["pause", "resume", "check"]):
         _guard_demo()
@@ -1463,6 +1486,8 @@ def create_app(
                         **subs[0],
                         "enabled": body.enabled,
                         "auto_series": body.auto_series if body.auto_series is not None else subs[0].get("auto_series", False),
+                        "quality": body.quality or subs[0].get("quality", "auto"),
+                        "subtitles": body.subtitles or subs[0].get("subtitles", "auto"),
                         "auto_download": auto_dl,
                         "downloader_id": drive["id"] if auto_dl else "",
                     }
@@ -1474,6 +1499,8 @@ def create_app(
                     {
                         "name": "我的豆瓣想看",
                         "auto_series": bool(body.auto_series),
+                        "quality": body.quality or "auto",
+                        "subtitles": body.subtitles or "auto",
                         "user_id": uid,
                         "statuses": ["wish"],
                         "auto_download": auto_dl,

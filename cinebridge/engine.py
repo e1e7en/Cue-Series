@@ -686,8 +686,9 @@ class Engine:
             if kind == "series":
                 db.execute(
                     "INSERT OR IGNORE INTO series(id,title,title_key,year,season,start_episode,end_episode,"
-                    "downloader_id) VALUES (?,?,?,?,?,1,?,?)",
-                    (uuid.uuid4().hex, title, normalize(title), item.get("year"), season, total, drive_id),
+                    "downloader_id,quality,subtitles) VALUES (?,?,?,?,?,1,?,?,?,?)",
+                    (uuid.uuid4().hex, title, normalize(title), item.get("year"), season, total, drive_id,
+                     sub.get("quality", "auto"), sub.get("subtitles", "auto")),
                 )
         self.wake()
 
@@ -793,7 +794,7 @@ class Engine:
                 message += "，部分片源检索或解析失败"
         except Exception:
             message = "检查失败，请检查片源及 115 连接"
-        self.store.record_series_scan(sub["id"], message, cursor)
+        self.store.record_series_scan(sub, message, cursor)
 
     def _scan_season(self, sub):
         drive = self.store.connection(sub["downloader_id"], private=True)
@@ -823,6 +824,7 @@ class Engine:
             task = self.store.enqueue(
                 f"{title} S{season:02d}E{ep:02d}", magnet, drive["id"], folder,
                 series_id=sub["id"], episode=ep,
+                quality=sub["quality"], subtitles=sub["subtitles"],
             )
             if task:
                 count += 1

@@ -481,6 +481,11 @@ class Store:
                 CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created DESC);
                 CREATE INDEX IF NOT EXISTS idx_watchlist_subject ON watchlist(subject_id);
                 """)
+                series_columns = {r[1] for r in db.execute("PRAGMA table_info(series)")}
+                if "quality" not in series_columns:
+                    db.execute("ALTER TABLE series ADD COLUMN quality TEXT NOT NULL DEFAULT 'auto'")
+                if "subtitles" not in series_columns:
+                    db.execute("ALTER TABLE series ADD COLUMN subtitles TEXT NOT NULL DEFAULT 'auto'")
                 columns = {r[1] for r in db.execute("PRAGMA table_info(watchlist)")}
                 if "cover" not in columns:
                     db.execute("ALTER TABLE watchlist ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
@@ -751,15 +756,16 @@ class Store:
             )
         return list(subs.values())
 
-    def add_series(self, title, title_key, year, season, start_episode, end_episode, downloader_id):
+    def add_series(self, title, title_key, year, season, start_episode, end_episode, downloader_id,
+                   quality="auto", subtitles="auto"):
         if not title_key or (end_episode and end_episode < start_episode):
             raise ValueError("请检查剧名和起止集数")
         sid = uuid.uuid4().hex
         with self.write_db() as db:
             if not db.execute(
                 "INSERT OR IGNORE INTO series(id,title,title_key,year,season,start_episode,end_episode,"
-                "downloader_id) VALUES (?,?,?,?,?,?,?,?)",
-                (sid, title, title_key, year, season, start_episode, end_episode, downloader_id),
+                "downloader_id,quality,subtitles) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (sid, title, title_key, year, season, start_episode, end_episode, downloader_id, quality, subtitles),
             ).rowcount:
                 raise ValueError("这部剧的该季已在追剧列表")
         return sid
@@ -781,14 +787,16 @@ class Store:
                     raise ValueError("请重新绑定原 115 连接，或移除订阅后重新添加")
                 db.execute("UPDATE series SET enabled=1,last_scan=0,message='' WHERE id=?", (sid,))
 
-    def record_series_scan(self, sid, message, scan_after):
+    def record_series_scan(self, sub, message, scan_after):
         with self.write_db() as db:
             db.execute(
-                "UPDATE series SET last_scan=?,message=?,scan_after=? WHERE id=? AND enabled=1",
-                (time.time(), message, scan_after, sid),
+                "UPDATE series SET last_scan=?,message=?,scan_after=? WHERE id=? AND enabled=1 "
+                "AND quality=? AND subtitles=?",
+                (time.time(), message, scan_after, sub["id"], sub["quality"], sub["subtitles"]),
             )
 
-    def enqueue(self, title, magnet, downloader_id, root, *, series_id=None, episode=None):
+    def enqueue(self, title, magnet, downloader_id, root, *, series_id=None, episode=None,
+                quality="auto", subtitles="auto"):
         canonical_magnet, h = normalize_magnet(magnet)
         if not isinstance(root, str) or not root.startswith("/") or ".." in root.split("/") or "\\" in root:
             raise ValueError("目标目录须为绝对云盘路径")
@@ -802,9 +810,10 @@ class Store:
                 if not db.execute(
                     "SELECT 1 FROM series s JOIN connections c ON s.downloader_id=c.id "
                     "WHERE s.id=? AND s.enabled=1 AND c.id=? AND c.kind='p115' AND c.enabled=1 "
+                    "AND s.quality=? AND s.subtitles=? "
                     "AND NOT EXISTS (SELECT 1 FROM settings WHERE key='mode' AND value='magnet') "
                     "AND NOT EXISTS (SELECT 1 FROM series_episodes WHERE series_id=? AND episode=?)",
-                    (series_id, downloader_id, series_id, episode),
+                    (series_id, downloader_id, quality, subtitles, series_id, episode),
                 ).fetchone():
                     return None
             existing = db.execute(

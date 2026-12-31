@@ -16,6 +16,28 @@ def test_episode_match(label):
     assert episode_candidates(sub, items) == {11: "best"}
 
 
+@pytest.mark.parametrize("quality,subs,expected", [
+    ("auto", "auto", {1: "uhd", 2: "hd", 3: "unknown"}),
+    ("2160", "auto", {1: "uhd"}),
+    ("1080", "auto", {1: "cn"}),
+    ("720", "auto", {2: "hd"}),
+    ("2160_1080", "auto", {1: "uhd"}),
+    ("1080_720", "auto", {1: "cn", 2: "hd"}),
+    ("2160_1080", "zh", {1: "cn"}),
+    ("2160", "zh", {}),
+])
+def test_quality_policy(quality, subs, expected):
+    sub = dict(title="星河", season=1, year=None, start_episode=1, end_episode=None,
+               quality=quality, subtitles=subs)
+    items = [
+        dict(title="星河", name="星河.S01E01.4K", id="uhd"),
+        dict(title="星河", name="星河.S01E01.1080p.简繁中字", id="cn"),
+        dict(title="星河", name="星河.S01E02", resolution=720, id="hd"),
+        dict(title="星河", name="星河.S01E03", id="unknown"),
+    ]
+    assert episode_candidates(sub, items) == expected
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -74,7 +96,7 @@ def test_douban_follow(cue, monkeypatch):
     sub = client.post("/api/cue/douban", json=body).json()["subscription"]
     assert not sub.get("auto_series")
     sid = sub["id"]
-    client.post("/api/cue/douban", json={**body, "auto_series": True})
+    client.post("/api/cue/douban", json={**body, "auto_series": True, "quality": "1080", "subtitles": "zh"})
 
     def wish(num, title):
         return dict(subject_id=str(num), title=title, douban_status="wish")
@@ -88,7 +110,7 @@ def test_douban_follow(cue, monkeypatch):
         "4": "验证码",
     }
     monkeypatch.setattr(DoubanSource, "_fetch_html", lambda self, url: pages[url.split("/")[-2]])
-    seed(store, "星河 S02E01", 1)
+    seed(store, "星河 S02E01 1080p 中字", 1)
     seed(store, "长夜", 2)
     for _ in range(4):
         engine.search_waiting()
@@ -96,6 +118,7 @@ def test_douban_follow(cue, monkeypatch):
     assert {t["title"] for t in store.tasks()} == {"星河 S02E01", "长夜"}
     series, = store.series()
     assert (series["season"], series["end_episode"]) == (2, 12)
+    assert (series["quality"], series["subtitles"]) == ("1080", "zh")
     store.change_series(series["id"], "pause")
     engine.ingest(sid, items)
     engine.search_waiting()
@@ -262,3 +285,34 @@ def test_same_magnet_is_not_two_episodes(cue):
     seed(store, "星河 S01E12", 11)
     engine.scan_series()
     assert len(store.tasks()) == len(store.series()[0]["episodes"]) == 1
+
+
+def test_quality_update_preserves_progress(cue):
+    client, store, engine = cue
+    sid = add(client, quality="2160")
+    seed(store, "星河 S01E11 2160p", 11)
+    seed(store, "星河 S01E12 1080p", 12)
+    engine.scan_series()
+    assert len(store.tasks()) == 1
+    url = f"/api/series/{sid}/quality"
+    assert client.post(url, json={"quality": "wrong"}).status_code == 422
+    assert client.post(url, json={"quality": "1080", "subtitles": "auto"}).is_success
+    engine.scan_series()
+    assert len(store.tasks()) == 2
+    assert [e["episode"] for e in store.series()[0]["episodes"]] == [11, 12]
+
+
+def test_migrate_existing_series(cue):
+    from cinebridge.core import Store
+
+    client, store, engine = cue
+    sid = add(client)
+    seed(store, "星河 S01E11", 11)
+    engine.scan_series()
+    store.change_series(sid, "pause")
+    with store.write_db() as db:
+        db.execute("ALTER TABLE series DROP COLUMN quality")
+        db.execute("ALTER TABLE series DROP COLUMN subtitles")
+    migrated, = Store(store.directory).series()
+    assert migrated["quality"] == migrated["subtitles"] == "auto"
+    assert not migrated["enabled"] and migrated["episodes"][0]["episode"] == 11

@@ -2769,6 +2769,23 @@
     return `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>`;
   }
 
+  const qualityLabels = {
+    auto: "自动优选", "2160_1080": "4K 优先，可降至 1080P", "1080_720": "1080P 优先，可降至 720P",
+    "2160": "仅 4K", "1080": "仅 1080P", "720": "仅 720P",
+  };
+  const subtitleLabels = {auto: "不限字幕", zh: "仅标有中文字幕"};
+
+  function seriesPreferences(prefix, values = {}) {
+    const select = (key, title, choices) => `<label>${title}
+      <select class="select" id="${prefix}-${key}" name="${key}">
+        ${["auto", ...Object.keys(choices).filter(k => k !== "auto")].map(k =>
+          `<option value="${k}" ${(values[key] || "auto") === k ? "selected" : ""}>${choices[k]}</option>`
+        ).join("")}
+      </select></label>`;
+    return `<div class="series-preferences">${select("quality", "清晰度", qualityLabels)}
+      ${select("subtitles", "字幕", subtitleLabels)}</div>`;
+  }
+
   function canFollowSeries(d) {
     return d.mode === "115" && d.drive?.kind === "p115";
   }
@@ -2791,6 +2808,8 @@
       return `<li class="row-item">
         <div class="row-main">
           <div class="row-title">${esc(s.title)}${s.year ? " (" + s.year + ")" : ""} · 第 ${s.season} 季</div>
+          <div class="row-sub">${qualityLabels[s.quality] || "自动优选"} · ${subtitleLabels[s.subtitles] || "不限字幕"}
+            ${s.finished || !canFollowSeries(d) ? "" : control("quality", "修改画质")}</div>
           <div class="row-sub"><span class="badge ${s.finished ? "ok" : "blue"}">${summary}</span>
             第 ${s.start_episode} 集起${s.end_episode ? "，共 " + s.end_episode + " 集" : ""} · 已入库 ${done} 集</div>
           ${!s.finished && s.enabled && canFollowSeries(d) ? `<div class="row-sub">${s.last_scan
@@ -2806,6 +2825,7 @@
   function renderSeries(d) {
     const form = canFollowSeries(d) ? `
       <form id="series-form" class="sheet-filter-bar">
+        <strong id="series-edit-heading" hidden></strong>
         <div class="series-fields">
           <label>剧名<input class="input" name="title" required maxlength="80" placeholder="不含季号和集号" /></label>
           <label>季号<input class="input" name="season" type="number" required min="1" max="99" value="1" /></label>
@@ -2813,8 +2833,11 @@
           <label>总集数<input class="input" name="end_episode" type="number" min="1" max="9999" placeholder="选填" /></label>
           <label>年份<input class="input" name="year" type="number" min="1900" max="2100" placeholder="选填" /></label>
         </div>
+        ${seriesPreferences("series")}
+        <span class="help">单选画质时会等到有匹配资源。允许降级时可立即收取较低画质，以后不自动替换。</span>
         <div class="sheet-filter-top">
           <span class="help">每 30 分钟检查一次，每轮最多添加 5 集。已有前 10 集就从 11 开始。</span>
+          <button type="button" hidden class="text-link" data-action="cancel-quality">取消修改</button>
           <button type="submit" class="primary btn-sm">开始追剧</button>
         </div>
       </form>` : `<div class="empty-row">自动追剧需要扫码绑定 115 并启用 115 模式。
@@ -3349,6 +3372,8 @@
       doubanInput: $("#settings-douban-input", dialogContent)?.value,
       doubanEnabled: $("#settings-douban-enabled", dialogContent)?.checked,
       doubanSeries: $("#settings-douban-series", dialogContent)?.checked,
+      seriesQuality: $("#douban-quality", dialogContent)?.value,
+      seriesSubs: $("#douban-subtitles", dialogContent)?.value,
       remotePassword: $("#remote-access-password", dialogContent)?.value,
       srcKind: $("#src-kind", dialogContent)?.value,
       srcName: $("#src-name", dialogContent)?.value,
@@ -3393,6 +3418,8 @@
     }
     const seriesToggle = $("#settings-douban-series", dialogContent);
     if (seriesToggle && typeof snap.doubanSeries === "boolean") seriesToggle.checked = snap.doubanSeries;
+    if (seriesToggle && snap.seriesQuality) $("#douban-quality", dialogContent).value = snap.seriesQuality;
+    if (seriesToggle && snap.seriesSubs) $("#douban-subtitles", dialogContent).value = snap.seriesSubs;
   }
 
   function openSettingsDialog({ openAdvanced = false, focusDouban = false } = {}) {
@@ -3656,6 +3683,8 @@ volumes:
               <input id="settings-douban-series" type="checkbox" ${sub?.auto_series ? "checked" : ""} />
               <span>新增想看的电视剧自动追剧</span>
             </label>
+            ${seriesPreferences("douban", sub || {})}
+            <span class="help">只用于以后从豆瓣新增的剧集。已订阅的剧可在「自动追剧」中单独修改画质。</span>
             <p class="help">需开启自动监测并扫码绑定 115。新剧从第 1 集开始，已有追剧保留原进度。关闭后已添加的剧仍会追更。</p>
             <div class="btn-row">
               <button type="submit" id="settings-douban-submit" class="primary btn-sm">保存并同步</button>
@@ -4177,8 +4206,27 @@ volumes:
       } else if (action === "sheet-tab") {
         state.sheetTab = btn.dataset.tab || "watchlist";
         drawerContent.innerHTML = renderSheetDrawerHtml(true);
+      } else if (action === "cancel-quality") {
+        drawerContent.innerHTML = renderSheetDrawerHtml(false);
       } else if (action === "series-action") {
         const op = btn.dataset.op;
+        if (op === "quality") {
+          const s = state.data.series.find(row => row.id === btn.dataset.sid);
+          const form = $("#series-form");
+          if (!s || !form) return;
+          form.dataset.sid = s.id;
+          $(".series-fields", form).hidden = true;
+          form.querySelectorAll("input").forEach(el => { el.disabled = true; });
+          const heading = $("#series-edit-heading");
+          heading.hidden = false;
+          heading.textContent = `修改画质 · ${s.title} 第 ${s.season} 季`;
+          $("#series-quality").value = s.quality;
+          $("#series-subtitles").value = s.subtitles;
+          $('[data-action="cancel-quality"]', form).hidden = false;
+          $('button[type="submit"]', form).textContent = "保存画质";
+          form.scrollIntoView({block: "start"});
+          return;
+        }
         const remove = op === "delete";
         if (remove && !window.confirm("移除这季追剧记录？已创建的任务和 115 文件会保留。")) return;
         btn.disabled = true;
@@ -4835,7 +4883,7 @@ volumes:
     const form = e.target;
     if (form.id === "series-form") {
       e.preventDefault();
-      const button = form.querySelector("button");
+      const button = form.querySelector('button[type="submit"]');
       if (button.disabled) return;
       const body = Object.fromEntries(new FormData(form));
       for (const key of ["year", "season", "start_episode", "end_episode"]) {
@@ -4843,12 +4891,21 @@ volumes:
       }
       button.disabled = true;
       try {
+        if (form.dataset.sid) {
+          await api(`/api/series/${encodeURIComponent(form.dataset.sid)}/quality`, {
+            method: "POST", body: {quality: body.quality, subtitles: body.subtitles},
+          });
+          await loadState({silent: true});
+          if (form.isConnected) drawerContent.innerHTML = renderSheetDrawerHtml(false);
+          showToast("画质已保存，已入库和排队中的集数保持不变");
+          return;
+        }
         await api("/api/series", { method: "POST", body });
         form.reset();
         await loadState({ silent: true });
         showToast("已开始追剧，后台将自动检查新集");
       } catch (err) {
-        showToast(sanitizeUserErrorMessage(err, "添加追剧失败"));
+        showToast(sanitizeUserErrorMessage(err, form.dataset.sid ? "修改画质失败" : "添加追剧失败"));
       } finally {
         button.disabled = false;
       }
@@ -4870,7 +4927,9 @@ volumes:
         submitBtn.textContent = "正在同步豆瓣…";
       }
       try {
-        const res = await api("/api/cue/douban", { method: "POST", body: { input, enabled, auto_series } });
+        const quality = $("#douban-quality").value;
+        const subtitles = $("#douban-subtitles").value;
+        const res = await api("/api/cue/douban", { method: "POST", body: { input, enabled, auto_series, quality, subtitles } });
         await loadState({ silent: true });
         refreshLiveSurfaces();
         renderSettingsDialog();

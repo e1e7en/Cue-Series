@@ -4,7 +4,10 @@ import re
 import unicodedata
 from collections import defaultdict
 
-from .connectors import _FULL_PACK_RE, _parse_cn_or_int, choose_candidate, normalize
+from .connectors import _FULL_PACK_RE, _extract_resolution, _parse_cn_or_int, choose_candidate, normalize
+
+_ZH = re.compile(r"中字|中文字幕|中文内[封嵌]|简繁|繁简|简中|繁中|中英双语字幕|(?<![A-Za-z])CH[ST](?![A-Za-z])", re.I)
+_NO_ZH = re.compile(r"无中[文字]|无字幕|无简繁|不含中[文字]|纯英文字幕|生肉")
 
 _CN = r"(?:[0-9]{1,4}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
 _SEASON = re.compile(
@@ -42,6 +45,14 @@ def episode_candidates(sub, items):
         text = " / ".join(fields.values())
         if _FULL_PACK_RE.search(text) or _SKIP.search(text):
             continue
+        if sub.get("subtitles") == "zh" and (not _ZH.search(text) or _NO_ZH.search(text)):
+            continue
+        quality = sub.get("quality", "auto")
+        if quality != "auto":
+            resolution = _extract_resolution({**item, "name": text})
+            if str(resolution) not in quality.split("_"):
+                continue
+            item = {**item, "resolution": resolution}
         seasons = _numbers(_SEASON, text) or {1}
         if seasons != {sub["season"]}:
             continue
@@ -57,7 +68,10 @@ def episode_candidates(sub, items):
 
     result = {}
     for ep in sorted(groups):
-        best = choose_candidate(sub["title"], sub["year"], groups[ep])
-        if best:
-            result[ep] = best["id"]
+        for level in sub.get("quality", "auto").split("_"):
+            pool = groups[ep] if level == "auto" else [r for r in groups[ep] if r["resolution"] == int(level)]
+            best = choose_candidate(sub["title"], sub["year"], pool)
+            if best:
+                result[ep] = best["id"]
+                break
     return result
