@@ -1152,6 +1152,30 @@ class DoubanSource:
             ) as p_http:
                 return self._stream_douban_once(p_http, url, limit)
 
+    # Cue-Series modification: classify new wishes using public subject metadata.
+    def subject_kind(self, subject_id):
+        if not re.fullmatch(r"[0-9]{1,16}", subject_id):
+            raise ValueError("无效豆瓣条目")
+        html = self._fetch_html(f"https://movie.douban.com/subject/{subject_id}/")
+        page = BeautifulSoup(html, "html.parser")
+        info = page.select_one("#info")
+        text = info.get_text(" ", strip=True) if info else ""
+        kind = ""
+        for script in page.select('script[type="application/ld+json"]'):
+            try:
+                obj = json.loads(script.get_text())
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and obj.get("@type") in ("Movie", "TVSeries", "TVSeason"):
+                kind = obj["@type"]
+                break
+        count = re.search(r"集数\s*[:：]\s*([0-9]{1,4})(?!\d)", text)
+        if count or "单集片长" in text or kind in ("TVSeries", "TVSeason"):
+            return "series", (int(count[1]) or None) if count else None
+        if kind == "Movie" or re.search(r"(?:上映日期|片长)\s*[:：]", text):
+            return "movie", None
+        raise ValueError("无法确认豆瓣条目类型")
+
     def fetch(self, user_id, statuses, max_pages=100, on_preview=None):
         if not is_valid_douban_uid(user_id):
             raise ValueError("豆瓣用户 ID 格式不正确")

@@ -4,7 +4,7 @@ import re
 import unicodedata
 from collections import defaultdict
 
-from .connectors import _FULL_PACK_RE, _parse_cn_or_int, choose_candidate
+from .connectors import _FULL_PACK_RE, _parse_cn_or_int, choose_candidate, normalize
 
 _CN = r"(?:[0-9]{1,4}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])"
 _SEASON = re.compile(
@@ -21,6 +21,17 @@ _SKIP = re.compile(
 
 def _numbers(pattern, text):
     return {_parse_cn_or_int(m[1] or m[2]) for m in pattern.finditer(text)}
+
+
+def series_identity(title):
+    title = unicodedata.normalize("NFKC", title).strip()
+    seasons = _numbers(_SEASON, title)
+    season = next(iter(seasons), 1)
+    base = _SEASON.sub(" ", title).strip(" ._-()")
+    if (not normalize(base) or len(seasons) > 1 or not season or season > 99
+            or re.search(r"第.{1,5}季|全.{1,4}季", base)):
+        raise ValueError("无法确认季号")
+    return base, season
 
 
 def episode_candidates(sub, items):

@@ -1488,6 +1488,10 @@
         const rTag = formatRes(w.best_resolution);
         statusTone = "ok";
         statusMeta = rTag ? `已出 ${rTag} 片源` : "已出高清片源";
+      } else if (w.status === "series") {
+        statusMeta = "已转入自动追剧";
+      } else if (w.status === "classifying") {
+        statusMeta = "待识别类型";
       } else if (w.status === "waiting" && subEnabled) {
         statusTone = "blue";
         statusMeta = "自动追更中";
@@ -2733,6 +2737,12 @@
           const rTag = formatRes(w.best_resolution);
           badge = `<span class="badge ok">已找到${rTag ? ` ${rTag}` : "高清"}磁力</span>`;
           extraBtn = `<button type="button" class="primary btn-sm" data-action="copy-raw-magnet" data-magnet="${esc(w.best_magnet)}">复制磁力</button>`;
+        } else if (w.status === "series") {
+          badge = '<span class="badge ok">已转入自动追剧</span>';
+          extraBtn = '<button type="button" class="text-link" data-action="sheet-tab" data-tab="series">查看追剧</button>';
+        } else if (w.status === "classifying") {
+          badge = '<span class="badge blue">待识别类型</span>';
+          if (w.last_search) badge += '<span>暂未识别，稍后重试</span>';
         } else if (w.status === "waiting" && sub?.enabled) {
           badge = `<span class="badge blue">自动追更中</span>`;
         } else if (w.status === "baseline" || w.status === "needs_review") {
@@ -3338,6 +3348,7 @@
       advOpen: Boolean(adv?.open),
       doubanInput: $("#settings-douban-input", dialogContent)?.value,
       doubanEnabled: $("#settings-douban-enabled", dialogContent)?.checked,
+      doubanSeries: $("#settings-douban-series", dialogContent)?.checked,
       remotePassword: $("#remote-access-password", dialogContent)?.value,
       srcKind: $("#src-kind", dialogContent)?.value,
       srcName: $("#src-name", dialogContent)?.value,
@@ -3380,6 +3391,8 @@
       const chk = $("#settings-douban-enabled", dialogContent);
       if (chk) chk.checked = snap.doubanEnabled;
     }
+    const seriesToggle = $("#settings-douban-series", dialogContent);
+    if (seriesToggle && typeof snap.doubanSeries === "boolean") seriesToggle.checked = snap.doubanSeries;
   }
 
   function openSettingsDialog({ openAdvanced = false, focusDouban = false } = {}) {
@@ -3639,6 +3652,11 @@ volumes:
               <input id="settings-douban-enabled" type="checkbox" ${!sub || sub.enabled ? "checked" : ""} />
               <span>开启自动监测新标记的“想看”影片</span>
             </label>
+            <label class="toggle-row">
+              <input id="settings-douban-series" type="checkbox" ${sub?.auto_series ? "checked" : ""} />
+              <span>新增想看的电视剧自动追剧</span>
+            </label>
+            <p class="help">需开启自动监测并扫码绑定 115。新剧从第 1 集开始，已有追剧保留原进度。关闭后已添加的剧仍会追更。</p>
             <div class="btn-row">
               <button type="submit" id="settings-douban-submit" class="primary btn-sm">保存并同步</button>
               <span class="help">${sub ? `${formatRelativeTime(sub.last_poll)}${sub.message ? ` · ${esc(sub.message)}` : ""}` : "支持网页链接、App 分享短链与带点号个性域名"}</span>
@@ -4840,6 +4858,7 @@ volumes:
       e.preventDefault();
       const input = ($("#settings-douban-input")?.value || "").trim();
       const enabled = Boolean($("#settings-douban-enabled")?.checked);
+      const auto_series = Boolean($("#settings-douban-series")?.checked);
       if (!input) {
         showToast("请先粘贴豆瓣主页链接或 ID");
         return;
@@ -4851,7 +4870,7 @@ volumes:
         submitBtn.textContent = "正在同步豆瓣…";
       }
       try {
-        const res = await api("/api/cue/douban", { method: "POST", body: { input, enabled } });
+        const res = await api("/api/cue/douban", { method: "POST", body: { input, enabled, auto_series } });
         await loadState({ silent: true });
         refreshLiveSurfaces();
         renderSettingsDialog();

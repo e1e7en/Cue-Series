@@ -65,6 +65,53 @@ def seed(store, name, n):
     store.cache_resource(dict(title=name, name=name, magnet=f"magnet:?xt=urn:btih:{n:040x}"), "import")
 
 
+def test_douban_follow(cue, monkeypatch):
+    from cinebridge.connectors import DoubanSource
+
+    client, store, engine = cue
+    monkeypatch.setattr(engine, "sync", lambda sid: None)
+    body = {"input": "example", "enabled": True}
+    sub = client.post("/api/cue/douban", json=body).json()["subscription"]
+    assert not sub.get("auto_series")
+    sid = sub["id"]
+    client.post("/api/cue/douban", json={**body, "auto_series": True})
+
+    def wish(num, title):
+        return dict(subject_id=str(num), title=title, douban_status="wish")
+
+    engine.ingest(sid, [wish(1, "历史剧")])
+    items = [wish(2, "星河 第二季"), wish(3, "长夜"), wish(4, "新剧")]
+    engine.ingest(sid, items)
+    pages = {
+        "2": '<div id="info">集数: 12</div>',
+        "3": '<script type="application/ld+json">{"@type":"Movie"}</script>',
+        "4": "验证码",
+    }
+    monkeypatch.setattr(DoubanSource, "_fetch_html", lambda self, url: pages[url.split("/")[-2]])
+    seed(store, "星河 S02E01", 1)
+    seed(store, "长夜", 2)
+    for _ in range(4):
+        engine.search_waiting()
+    engine.scan_series()
+    assert {t["title"] for t in store.tasks()} == {"星河 S02E01", "长夜"}
+    series, = store.series()
+    assert (series["season"], series["end_episode"]) == (2, 12)
+    store.change_series(series["id"], "pause")
+    engine.ingest(sid, items)
+    engine.search_waiting()
+    assert not store.series()[0]["enabled"]
+    assert {w["subject_id"]: w["status"] for w in store.watchlist()} == {
+        "1": "baseline", "2": "series", "3": "queued", "4": "classifying",
+    }
+    client.post("/api/cue/douban", json={**body, "auto_series": False})
+    engine.ingest(sid, [wish(5, "普通想看")])
+    states = {w["subject_id"]: w["status"] for w in store.watchlist()}
+    assert states["4"] == "needs_review" and states["5"] == "waiting"
+    assert not store.series()[0]["enabled"]
+    store.set_setting("mode", "magnet")
+    assert client.post("/api/cue/douban", json={**body, "auto_series": True}).status_code == 400
+
+
 def test_follow_new_release_late_gap_and_restart(cue):
     client, store, engine = cue
     sid = add(client)

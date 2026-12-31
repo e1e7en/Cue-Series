@@ -18,11 +18,12 @@ from .connectors import (
     GatewaySource,
     JsonSource,
     choose_candidate,
+    normalize,
     safe_poster_url,
 )
 from .core import is_safe_user_error, normalize_magnet, safe_folder
 from .p115 import P115AuthError, P115Direct
-from .series import episode_candidates
+from .series import episode_candidates, series_identity
 
 DRIVE_KINDS = ("p115", "cd2")
 DEFAULT_PUBLIC_GATEWAY = "https://cue-api.nyork.cn"
@@ -388,6 +389,14 @@ class Engine:
                 latest_sub["visibility_guard"] = latest_sub.get("visibility_guard", False) or snapshot.get(
                     "visibility_gap", False
                 )
+            auto_series = (
+                latest_sub.get("initialized") and latest_sub.get("auto_series")
+                and latest_sub.get("auto_download") and latest_sub.get("enabled")
+                and db.execute(
+                    "SELECT 1 FROM connections WHERE id=? AND kind='p115' AND enabled=1",
+                    (latest_sub.get("downloader_id"),),
+                ).fetchone()
+            )
             for item in items:
                 item_status = "baseline" if baseline else "waiting"
                 if not baseline and latest_sub.get("visibility_guard") and not latest_sub.get("import_history"):
@@ -399,6 +408,8 @@ class Engine:
                         item_status = "needs_review"
                     elif marked < latest_sub.get("baseline_date", ""):
                         item_status = "baseline"
+                if item_status == "waiting" and auto_series and item.get("douban_status") == "wish":
+                    item_status = "classifying"
                 cover = safe_poster_url(item.get("cover", ""))
                 db.execute(
                     "INSERT OR IGNORE INTO watchlist(id,subscription_id,subject_id,title,year,status,cover) VALUES (?,?,?,?,?,?,?)",
@@ -648,15 +659,57 @@ class Engine:
         finally:
             self._search_waiting_lock.release()
 
+    def _classify_wish(self, item, drive_id):
+        try:
+            source = DoubanSource()
+            try:
+                kind, total = source.subject_kind(item["subject_id"])
+            finally:
+                source.http.close()
+            title, season = series_identity(item["title"]) if kind == "series" else ("", 1)
+        except Exception:
+            with self.store.write_db() as db:
+                db.execute("UPDATE watchlist SET last_search=? WHERE id=? AND status='classifying'",
+                           (time.time(), item["id"]))
+            return
+        with self.store.write_db() as db:
+            row = db.execute("SELECT data FROM subscriptions WHERE id=?", (item["subscription_id"],)).fetchone()
+            sub = json.loads(row[0]) if row else {}
+            if not (sub.get("enabled") and sub.get("auto_series") and sub.get("auto_download")
+                    and sub.get("downloader_id") == drive_id):
+                return
+            if not db.execute(
+                "UPDATE watchlist SET status=?,last_search=0 WHERE id=? AND status='classifying'",
+                ("series" if kind == "series" else "waiting", item["id"]),
+            ).rowcount:
+                return
+            if kind == "series":
+                db.execute(
+                    "INSERT OR IGNORE INTO series(id,title,title_key,year,season,start_episode,end_episode,"
+                    "downloader_id) VALUES (?,?,?,?,?,1,?,?)",
+                    (uuid.uuid4().hex, title, normalize(title), item.get("year"), season, total, drive_id),
+                )
+        self.wake()
+
     def _search_waiting_inner(self):
         drive_conns = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
         drive_ids = {c["id"] for c in drive_conns}
         mode = self.store.get_setting("mode", "") or ("115" if drive_conns else "magnet")
         magnet_mode = mode == "magnet"
+        native = {c["id"] for c in drive_conns if c["kind"] == "p115"}
+        checked = False
         for item in self.store.watchlist():
             if self.stop_event.is_set():
                 break
             now = time.time()
+            if item["status"] == "classifying":
+                sub = self.store.subscription(item["subscription_id"]) or {}
+                if (not checked and not magnet_mode and sub.get("enabled") and sub.get("auto_series")
+                        and sub.get("auto_download") and sub.get("downloader_id") in native
+                        and now - item["last_search"] >= 1800):
+                    checked = True
+                    self._classify_wish(item, sub["downloader_id"])
+                continue
             if item["status"] != "waiting" or now - item["last_search"] < 6 * 3600:
                 continue
             sub = self.store.subscription(item["subscription_id"])

@@ -402,6 +402,7 @@ class CueModeBody(Model):
 class CueDoubanBody(Model):
     input: str = Field(min_length=1, max_length=1000)
     enabled: bool = True
+    auto_series: bool | None = None
 
 
 class QrStartBody(Model):
@@ -1453,12 +1454,15 @@ def create_app(
             drive = _active_drive()
             mode = store.get_setting("mode", "") or ("115" if drive else "magnet")
             auto_dl = bool(drive) and mode == "115"
+            if body.auto_series and (not auto_dl or drive["kind"] != "p115"):
+                raise ValueError("请先扫码绑定 115 并选择 115 模式，或取消勾选自动追剧")
             subs = store.subscriptions()
             if subs and subs[0]["user_id"] == uid:
                 sub = store.save_subscription(
                     {
                         **subs[0],
                         "enabled": body.enabled,
+                        "auto_series": body.auto_series if body.auto_series is not None else subs[0].get("auto_series", False),
                         "auto_download": auto_dl,
                         "downloader_id": drive["id"] if auto_dl else "",
                     }
@@ -1469,6 +1473,7 @@ def create_app(
                 sub = store.save_subscription(
                     {
                         "name": "我的豆瓣想看",
+                        "auto_series": bool(body.auto_series),
                         "user_id": uid,
                         "statuses": ["wish"],
                         "auto_download": auto_dl,
@@ -1477,6 +1482,12 @@ def create_app(
                         "enabled": body.enabled,
                     }
                 )
+            if body.auto_series is False:
+                with store.write_db() as db:
+                    db.execute(
+                        "UPDATE watchlist SET status='needs_review' WHERE subscription_id=? AND status='classifying'",
+                        (sub["id"],),
+                    )
         sync_error = ""
         if body.enabled:
             try:
