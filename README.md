@@ -12,11 +12,53 @@
 
 ## 群晖直接拉取镜像
 
-下载 [docker-compose.yml](https://raw.githubusercontent.com/e1e7en/Cue-Series/main/deploy/synology/docker-compose.yml)，或复制[配置内容](deploy/synology/docker-compose.yml)。在 Container Manager → 项目 → 新增中选择项目目录，上传配置或粘贴到编辑器，完成后启动。无需下载源码。镜像 `ghcr.io/e1e7en/cue-series:latest` 支持 Linux amd64 和 arm64。
+### 从原版 Cue 升级
+
+先停止原项目，备份挂载到 `/data` 的整个数据卷或目录。在原项目中保留项目名、服务名、端口、环境变量和数据挂载，只替换服务的 `image` 行。如果有 `build: .`，删除该行。
+
+```yaml
+image: ghcr.io/e1e7en/cue-series:latest
+```
+
+例如，原配置使用 `cue-data:/data` 时，请保留它和文件末尾的卷声明。直接用下方新装配置覆盖可能会创建空卷。拉取新镜像并重新部署原项目后，检查 115 绑定和片单。详见[数据保留与更新说明](SERIES.md)。
+
+### 全新部署
+
+在群晖 Container Manager → 项目 → 新增中选择项目目录，将下面的完整配置粘贴到 YAML 编辑器，或上传 [docker-compose.yml](https://raw.githubusercontent.com/e1e7en/Cue-Series/main/deploy/synology/docker-compose.yml)，然后启动项目。镜像支持 Linux amd64 和 arm64，无需下载源码。
+
+```yaml
+# Modified for Cue-Series on Synology DSM.
+version: "3.8"
+services:
+  cinebridge:
+    image: ghcr.io/e1e7en/cue-series:latest
+    init: true
+    restart: unless-stopped
+    ports:
+      - "8766:8766"
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - cinebridge-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+volumes:
+  cinebridge-data: {}
+```
 
 打开 `http://群晖IP:8766`，进入设置，扫码绑定 115 并选好目录。在「列表 / 任务 → 自动追剧」中填写剧名、季号、起追集数，可选填年份和本季总集数。已有前 10 集就从第 11 集开始。
 
-已有部署请先参考[数据保留与更新说明](SERIES.md)，沿用原项目和数据卷。镜像构建进度可在 [GitHub Actions](https://github.com/e1e7en/Cue-Series/actions/workflows/publish-image.yml) 查看。
+镜像构建进度可在 [GitHub Actions](https://github.com/e1e7en/Cue-Series/actions/workflows/publish-image.yml) 查看。
 
 ## 从源码构建
 
