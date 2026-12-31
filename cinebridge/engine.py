@@ -17,6 +17,7 @@ from .connectors import (
     DoubanSource,
     GatewaySource,
     JsonSource,
+    RssSource,
     choose_candidate,
     normalize,
     safe_poster_url,
@@ -66,7 +67,7 @@ class Engine:
     def _builtin_source_conn(self) -> dict:
         tok = (
             os.environ.get("CUE_DEFAULT_GATEWAY_TOKEN")
-            or os.environ.get("CUE_SOURCE_TOKEN")
+            or (os.environ.get("CUE_SOURCE_TOKEN") if not os.environ.get("CUE_SOURCE_URL") else "")
             or ""
         ).strip()
         return {
@@ -78,11 +79,11 @@ class Engine:
         }
 
     def source(self, connection):
-        return {"alist": AlistSource, "json": JsonSource, "gateway": GatewaySource}[connection["kind"]](
+        return {"alist": AlistSource, "json": JsonSource, "rss": RssSource, "gateway": GatewaySource}[connection["kind"]](
             connection["config"]
         )
 
-    def search(self, query, *, fresh=False):
+    def search(self, query, *, fresh=False, extra=""):
         results = self.store.imported_resources(query)
         errors = []
         active_sources = [
@@ -90,14 +91,14 @@ class Engine:
             for c in self.store.connections(private=True)
             if c["kind"] not in DRIVE_KINDS and c["enabled"]
         ]
-        if not active_sources and self.default_gateway:
-            active_sources = [self._builtin_source_conn()]
+        if self.default_gateway and all(c["kind"] == "rss" for c in active_sources):
+            active_sources.append(self._builtin_source_conn())
         if not active_sources:
             return {"items": results, "errors": errors}
 
         q_clean = query.strip()
         cache_key = (
-            q_clean.casefold(),
+            q_clean.casefold(), extra,
             tuple(
                 (c["id"], c["kind"], c["config"].get("url", ""), c["config"].get("root", ""))
                 for c in active_sources
@@ -120,12 +121,15 @@ class Engine:
             seen_refs = set()
             last_exc: Exception | None = None
             try:
-                for idx_q, qv in enumerate(query_variants):
+                variants = query_variants
+                if c["kind"] == "gateway" and extra and len(extra) <= 100:
+                    variants = [*variants, extra]
+                for idx_q, qv in enumerate(variants):
                     try:
                         batch = source.search(qv)
                     except Exception as exc:
                         last_exc = exc
-                        if idx_q == 0 and len(query_variants) > 1:
+                        if idx_q + 1 < len(variants):
                             continue
                         break
                     for item in batch:
@@ -136,7 +140,7 @@ class Engine:
                             seen_refs.add(dedup_k)
                         merged_raw.append(item)
                     # 紧凑片名（如“沙丘2”）已命中充足片源时，无需再发第二次带空格的冗余慢请求
-                    if idx_q == 0 and len(merged_raw) >= 5:
+                    if not extra and idx_q == 0 and len(merged_raw) >= 5:
                         break
                 if merged_raw:
                     remote_items.extend(self.store.cache_resources(merged_raw, c["id"]))
@@ -719,7 +723,8 @@ class Engine:
             want_auto_dl = bool(sub.get("auto_download")) and bool(drive_conns)
             if not want_auto_dl and not magnet_mode:
                 continue
-            search_res = self.search(item["title"])
+            specific = f"{item['title']} {item['year']}" if item["year"] else ""
+            search_res = self.search(item["title"], fresh=True, extra=specific)
             items_found = search_res.get("items") or []
             had_error = bool(search_res.get("errors")) and not items_found
             short_retry_ts = now - 6 * 3600 + 180
@@ -803,9 +808,11 @@ class Engine:
         title, season = sub["title"], sub["season"]
         root = drive["config"]["root"].rstrip("/")
         folder = f"{root}/{safe_folder(title)}/Season {season:02d}"
-        found = self.search(title, fresh=True)
-        candidates = episode_candidates(sub, found["items"])
         seen = {e["episode"] for e in sub["episodes"]}
+        next_ep = max(seen, default=sub["start_episode"] - 1) + 1
+        target = f"{title} S{season:02d}E{next_ep:02d}" if next_ep <= (sub["end_episode"] or 9999) else ""
+        found = self.search(title, fresh=True, extra=target)
+        candidates = episode_candidates(sub, found["items"])
         errors = bool(found["errors"])
         count = 0
         # Limit each pass to avoid flooding the user's 115 queue on first subscription.

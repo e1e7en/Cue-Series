@@ -165,6 +165,24 @@
     },
   };
 
+  let recentFilms = [];
+  async function loadRecent() {
+    const { items } = await api("/api/recent");
+    if (!items?.length) return;
+    const movies = items.filter(x => x.kind === "movie");
+    const shows = items.filter(x => x.kind === "tv");
+    recentFilms = Array.from({ length: Math.max(movies.length, shows.length) },
+      (_, i) => [movies[i], shows[i]]).flat().filter(Boolean).map(x => ({
+        key: "recent-" + x.id, title: x.title, searchQuery: x.title,
+        year: x.kind === "movie" ? "电影" : "剧集", spec: "豆瓣近期热门",
+        poster: "/api/posters/" + x.id, paletteKey: ""
+      }));
+    $("#tab-featured").textContent = "近期";
+    if (state.view === "home" && activeDeckKey() === "featured") {
+      renderHomeView({ animate: false, choreo: "done" });
+    }
+  }
+
   const FEATURED_FILMS = [
     {
       key: "feat-dune2",
@@ -1322,7 +1340,7 @@
     return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}|${series}`;
   }
 
-  /* ---------- 数据源构建（4K 精选 & 我的片单） ---------- */
+  /* ---------- 数据源构建（精选 & 我的片单） ---------- */
 
   function matchLocalPoster(title) {
     const s = String(title || "");
@@ -1367,7 +1385,7 @@
   function buildFeaturedDeck() {
     const is115Mode = state.data?.mode === "115";
     const { byCleanTitle } = taskMaps();
-    return FEATURED_FILMS.map((f) => {
+    return (recentFilms.length ? recentFilms : FEATURED_FILMS).map((f) => {
       const matchedTask = is115Mode ? byCleanTitle.get(cleanMovieTitle(f.title).toLowerCase()) : null;
       let statusTone = "";
       let metaText = `${f.year} · ${f.spec}`;
@@ -2099,7 +2117,7 @@
           <p class="mine-empty-desc">当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可扫码绑定 115 与豆瓣「想看」24 小时自动入库，登录态 100% 保存在你本地。</p>
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
-            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
+            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 精选</button>
           </div>
         </div>
       `;
@@ -2112,7 +2130,7 @@
           <p class="mine-empty-desc">在豆瓣把想看的电影标记为「想看」，点右上角同步豆瓣即可自动出现在舞台上。</p>
           <div class="mine-empty-actions">
             <button type="button" class="primary btn-sm" data-action="top-douban">立即同步豆瓣</button>
-            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">浏览 4K 精选</button>
+            <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">浏览 精选</button>
           </div>
         </div>
       `;
@@ -2123,7 +2141,7 @@
         <p class="mine-empty-desc">粘贴豆瓣个人主页链接或 ID，以后在手机豆瓣点一下「想看」，自动帮你盯紧 4K 高清片源。</p>
         <div class="mine-empty-actions">
           <button type="button" class="primary btn-sm" data-action="open-settings-douban">绑定豆瓣账号</button>
-          <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
+          <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 精选</button>
         </div>
       </div>
     `;
@@ -2551,6 +2569,16 @@
       deduped.push(it);
     }
     const sorted = sortSearchItems(deduped, state.query);
+    if (state.newest) {
+      const rank = it => {
+        const name = it.name || it.title || "";
+        const season = name.match(/S([0-9]{1,3})E|第([0-9]+)季/i);
+        const ep = name.match(/EP?([0-9]{1,4})(?![0-9a-z])|第([0-9]+)[集话]/i);
+        return (Number(it.year) || 0) * 1e7 + Number(season?.[1] || season?.[2] || 0) * 1e4
+          + Number(ep?.[1] || ep?.[2] || 0);
+      };
+      sorted.sort((a, b) => rank(b) - rank(a));
+    }
     const filtered = sorted.filter((it) => {
       const r = effectiveResolution(it);
       if (state.filterRes === "2160") return r >= 2160;
@@ -2689,6 +2717,10 @@
         <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭">×</button>
       </div>
       <div class="drawer-body">
+        <div style="display:flex;gap:8px;margin:0 0 12px">
+          <button type="button" class="ghost btn-sm" data-action="refresh-search">重新查源</button>
+          <button type="button" class="ghost btn-sm" data-action="toggle-newest">${state.newest ? "恢复综合排序" : "新年份和高集数优先"}</button>
+        </div>
         ${errBanner}
         ${rows ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>` : emptyHtml}
       </div>
@@ -3789,6 +3821,7 @@ volumes:
                 <select id="src-kind" class="select">
                   <option value="gateway">云端搜索网关（推荐）</option>
                   <option value="alist">AList / OpenList</option>
+                  <option value="rss">RSS 2.0 更新源（直连磁力，地址不含参数）</option>
                   <option value="json">JSON 订阅清单</option>
                 </select>
                 <input id="src-name" class="input" type="text" placeholder="名称，例如 我的片源" />
@@ -3910,7 +3943,7 @@ volumes:
     }
   }
 
-  async function runSearch(query) {
+  async function runSearch(query, fresh = false) {
     const q = (query || "").trim();
     if (!q) return;
     if (searchInput && document.activeElement === searchInput) {
@@ -3924,11 +3957,11 @@ volumes:
     const seq = ++state.searchSeq;
     state.query = q;
     state.searching = true;
-    state.filterRes = "all";
+    if (!fresh) { state.filterRes = "all"; state.newest = false; }
     openSearchDrawer(false);
 
     try {
-      const res = await api(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      const res = await api(`/api/search?q=${encodeURIComponent(q)}&fresh=${fresh === true}`, { signal: controller.signal });
       if (seq !== state.searchSeq) return;
       state.searchAbort = null;
       state.searching = false;
@@ -4524,8 +4557,11 @@ volumes:
         copySyncNow(txt, label, btn);
       } else if (action === "copy-diag") {
         copyDiagnosticsSync(btn);
-      } else if (action === "filter-res") {
-        state.filterRes = btn.dataset.res;
+      } else if (action === "refresh-search") {
+        runSearch(state.query, true);
+      } else if (action === "filter-res" || action === "toggle-newest") {
+        if (action === "toggle-newest") state.newest = !state.newest;
+        else state.filterRes = btn.dataset.res;
         if (state.drawerMode === "search") {
           drawerContent.innerHTML = renderSearchDrawerHtml(true);
           prewarmVisibleSearchMagnets(state.searchSeq);
@@ -5207,6 +5243,7 @@ volumes:
   async function boot() {
     try {
       await loadState({ silent: false });
+      loadRecent().catch(() => {});
     } catch (err) {
       dockWrap.hidden = true;
       contentEl.innerHTML = `

@@ -638,7 +638,7 @@ class Store:
 
         cid = obj.get("id") or uuid.uuid4().hex
         kind = obj["kind"]
-        if kind not in ("alist", "json", "cd2", "gateway", "p115"):
+        if kind not in ("alist", "json", "rss", "cd2", "gateway", "p115"):
             raise ValueError("未知连接类型")
         with self.write_db() as db:
             config = dict(obj.get("config", {}))
@@ -670,7 +670,7 @@ class Store:
                     raise ValueError("连接地址须为 HTTP(S)，凭据请填写在令牌字段")
                 if kind == "gateway" and (url.scheme != "https" or url.query or set(config) - {"url", "token"}):
                     raise ValueError("云端网关须使用 HTTPS，仅填写网关地址和访问令牌")
-                if kind in ("alist", "cd2") and url.query:
+                if kind in ("alist", "cd2", "rss") and url.query:
                     raise ValueError("服务地址不能包含查询参数")
                 if kind == "cd2" and "root" in config:
                     config["root"] = normalize_cloud_path(config.get("root"), default="/")

@@ -56,7 +56,7 @@ def parser():
     conn.add_argument("--json", action="store_true")
     conn_sub = conn.add_subparsers(dest="action")
     add = conn_sub.add_parser("add")
-    add.add_argument("--kind", choices=["cd2", "alist", "json", "gateway"], required=True)
+    add.add_argument("--kind", choices=["cd2", "alist", "json", "rss", "gateway"], required=True)
     add.add_argument("--name", required=True)
     add.add_argument("--endpoint", required=True)
     add.add_argument("--root", default="/")

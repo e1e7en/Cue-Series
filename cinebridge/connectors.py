@@ -511,6 +511,58 @@ class JsonSource:
         return norm_mag
 
 
+class RssSource(JsonSource):
+    """Read direct magnets only. Never follow feed links or enclosures."""
+
+    def search(self, query):
+        from xml.etree import ElementTree
+
+        headers = {"Authorization": "Bearer " + self.config["token"]} if self.config.get("token") else {}
+        xml = limited_get(self.http, self.config["url"], headers, limit=2_000_000).decode("utf-8-sig")
+        if "<!DOCTYPE" in xml or "\x00" in xml:
+            raise ValueError("RSS 格式不支持")
+        root = ElementTree.fromstring(xml)
+        if root.tag != "rss" or root.find("channel") is None:
+            raise ValueError("需要 RSS 2.0 订阅")
+        result = []
+        needle = normalize(query)
+        for entry in root.findall("./channel/item")[:2000]:
+            name = (entry.findtext("title") or "").strip()
+            if not needle or needle not in normalize(name) or len(name) > 500:
+                continue
+            links = [entry.findtext("link"), entry.findtext("guid")]
+            links.extend(e.get("url") for e in entry.findall("enclosure"))
+            links.extend(e.text for e in entry.findall("{*}magnetURI"))
+            links.extend(e.get("value") for e in entry.findall("{*}attr") if e.get("name") == "magneturl")
+            for link in links:
+                try:
+                    magnet, _ = normalize_magnet(link)
+                except ValueError:
+                    continue
+                result.append({**parse_release(name), "magnet": magnet, "format": "magnet", "size": 0})
+                break
+        return result
+
+
+def recent_titles(kind):
+    if kind not in ("movie", "tv"):
+        raise ValueError("未知分类")
+    url = f"https://movie.douban.com/j/search_subjects?type={kind}&tag=热门&sort=time&page_limit=12&page_start=0"
+    http = httpx.Client(timeout=5)
+    try:
+        data = json.loads(limited_get(http, url, {"User-Agent": BROWSER_UA}, limit=512_000))
+    finally:
+        http.close()
+    rows = []
+    for item in data["subjects"][:12]:
+        sid = str(item.get("id", ""))
+        title = str(item.get("title") or "").strip()
+        cover = safe_poster_url(item.get("cover"))
+        if re.fullmatch(r"[0-9]{1,12}", sid) and cover and 0 < len(title) <= 90:
+            rows.append({"id": sid, "title": title, "kind": kind, "cover": cover})
+    return rows
+
+
 class GatewaySource:
     """Client for the public search/resolve protocol; no upstream configuration."""
 

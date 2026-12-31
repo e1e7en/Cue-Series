@@ -316,3 +316,61 @@ def test_migrate_existing_series(cue):
     migrated, = Store(store.directory).series()
     assert migrated["quality"] == migrated["subtitles"] == "auto"
     assert not migrated["enabled"] and migrated["episodes"][0]["episode"] == 11
+
+
+def test_recent_cache_and_partial_outage(cue, monkeypatch):
+    import importlib
+
+    client, _, _ = cue
+    calls = []
+
+    def recent(kind):
+        calls.append(kind)
+        if kind == "movie":
+            raise TimeoutError
+        return [{"id": "123", "title": "星河", "kind": kind, "cover": "internal"}]
+
+    monkeypatch.setattr(importlib.import_module("cinebridge.app"), "recent_titles", recent)
+    for _ in range(2):
+        assert client.get("/api/recent").json()["items"] == [{"id": "123", "title": "星河", "kind": "tv"}]
+    assert calls == ["movie", "tv"]
+    monkeypatch.setenv("CUE_NO_RECENT", "1")
+    assert client.get("/api/recent").json()["items"] == []
+
+
+def test_rss_follow(cue, monkeypatch):
+    from cinebridge import connectors
+
+    client, store, engine = cue
+    add(client)
+    config = {"url": "https://example.org/feed", "token": "private"}
+    response = client.post("/api/connections", json={"name": "feed", "kind": "rss", "config": config})
+    assert response.is_success and "private" not in response.text
+    xml = f"""<rss><channel><item><title>星河.S01E11.1080p</title>
+    <enclosure url="magnet:?xt=urn:btih:{11:040x}"/></item>
+    <item><title>星河.S01E12</title><link>https://example.org/file</link></item></channel></rss>"""
+    monkeypatch.setattr(connectors, "limited_get", lambda *a, **kw: xml.encode())
+    engine.scan_series()
+    assert [t["title"] for t in store.tasks()] == ["星河 S01E11"]
+    xml = "<!DOCTYPE rss><rss><channel/></rss>"
+    assert engine.search("星河", fresh=True)["errors"]
+
+
+def test_gateway_next_episode(cue, monkeypatch):
+    from cinebridge.connectors import GatewaySource
+
+    client, store, engine = cue
+    add(client)
+    engine.default_gateway = "https://example.org"
+    calls = []
+
+    def search(self, query):
+        calls.append(query)
+        if query != "星河 S01E11":
+            return []
+        return [{"title": "星河", "name": query, "ref": "episode", "magnet": f"magnet:?xt=urn:btih:{11:040x}"}]
+
+    monkeypatch.setattr(GatewaySource, "search", search)
+    engine.scan_series()
+    assert calls == ["星河", "星河 S01E11"]
+    assert [t["title"] for t in store.tasks()] == ["星河 S01E11"]

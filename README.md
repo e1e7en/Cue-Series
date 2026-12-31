@@ -2,6 +2,14 @@
 
 在群晖或其他 Docker 设备上订阅电视剧，让 Cue 按季、按集检查新资源并提交到 115 网盘。此项目基于 [Mukicheung/Cue v2.1.0](https://github.com/Mukicheung/Cue/tree/f20856dcb2d050d50b041ed569a000adc5fd8cb6) 修改，由社区独立维护。
 
+## 近期电影和剧集
+
+打开首页时，服务端读取豆瓣按时间排列的热门电影和剧集，各最多 12 部。列表缓存一小时，重新打开页面可获取更新。豆瓣不可用时沿用缓存或本地精选，设置环境变量 `CUE_NO_RECENT=1` 可关闭。浏览片单不会创建下载任务。点击海报查询实际片源，搜索结果支持「重新查源」和按年份、季号、集数降序排列。
+
+自动追剧会在剧名之外向搜索网关补查下一集，豆瓣待匹配影片有年份时也会补查片名加年份。新片能否找到取决于上游收录，追剧只自动提交匹配规则的单集。
+
+在设置的「新增自定义片源」可添加可信的 UTF-8 RSS 2.0 地址（不含查询参数，令牌另填，建议 HTTPS）。每次查询检查前 2000 条，最多 2 MB。标题需含片名及集号，如「星河.S01E11.1080p」。支持 link、guid 或 enclosure 中的直接磁力链接，不跟随网页链接。只添加 RSS 时仍会使用默认网关，如需仅搜索本地和自定义片源，请设置 `CUE_NO_DEFAULT_SOURCE=1`。请只使用有权访问的资源。
+
 ## 群晖直接拉取镜像
 
 下载 [docker-compose.yml](https://raw.githubusercontent.com/e1e7en/Cue-Series/main/deploy/synology/docker-compose.yml)，或复制[配置内容](deploy/synology/docker-compose.yml)。在 Container Manager → 项目 → 新增中选择项目目录，上传配置或粘贴到编辑器，完成后启动。无需下载源码。镜像 `ghcr.io/e1e7en/cue-series:latest` 支持 Linux amd64 和 arm64。

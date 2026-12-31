@@ -31,6 +31,7 @@ from .connectors import (
     is_valid_douban_uid,
     normalize,
     parse_release,
+    recent_titles,
 )
 from .core import (
     REMOTE_SESSION_TTL,
@@ -389,7 +390,7 @@ class Model(BaseModel):
 class Connection(Model):
     id: str | None = None
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["alist", "json", "cd2", "gateway", "p115"]
+    kind: Literal["alist", "json", "rss", "cd2", "gateway", "p115"]
     config: dict[str, str]
     enabled: bool = True
 
@@ -512,7 +513,7 @@ def create_app(
     env_src_url = (os.environ.get("CUE_SOURCE_URL") or "").strip()
     if not is_demo and env_src_url and not [c for c in store.connections() if c["kind"] not in DRIVE_KINDS]:
         env_kind = (os.environ.get("CUE_SOURCE_KIND") or "gateway").strip().lower()
-        if env_kind in ("gateway", "alist", "json"):
+        if env_kind in ("gateway", "alist", "json", "rss"):
             cfg = {"url": env_src_url}
             if os.environ.get("CUE_SOURCE_TOKEN"):
                 cfg["token"] = os.environ["CUE_SOURCE_TOKEN"].strip()
@@ -964,10 +965,12 @@ def create_app(
                     adapter.http.close()
 
     @app.get("/api/search")
-    def search(q: str = ""):
+    def search(q: str = "", fresh: bool = False):
         if not 1 <= len(q.strip()) <= 100:
             raise ValueError("请输入 1 至 100 字的关键词")
-        return engine.search(q.strip())
+        query = q.strip()
+        base = re.sub(r"(?i)(?:\s*第[一二三四五六七八九十两0-9]+季|\s+S\d{1,2}(?:E\d{1,4})?|\s+\(20\d\d\))$", "", query).strip()
+        return engine.search(query, fresh=fresh, extra=base if base != query and len(base) >= 2 else "")
 
     @app.post("/api/import")
     def import_resource(body: Import):
@@ -1177,6 +1180,33 @@ def create_app(
         engine.trigger_search_async()
         return row
 
+    recent_lock = threading.Lock()
+    recent_cache = {}
+    recent_covers = {}
+
+    @app.get("/api/recent")
+    def recent():
+        if os.getenv("CUE_NO_RECENT") == "1":
+            return {"items": []}
+        with recent_lock:
+            rows = []
+            now = time.monotonic()
+            for kind in ("movie", "tv"):
+                expires, batch = recent_cache.get(kind, (0, []))
+                if now >= expires:
+                    try:
+                        updated = recent_titles(kind)
+                    except Exception:
+                        updated = []
+                    batch = updated or batch
+                    recent_cache[kind] = (now + (3600 if updated else 300), batch)
+                rows.extend(batch)
+            for row in rows:
+                recent_covers[row["id"]] = row["cover"]
+            while len(recent_covers) > 120:
+                recent_covers.pop(next(iter(recent_covers)))
+            return {"items": [{k: v for k, v in row.items() if k != "cover"} for row in rows]}
+
     poster_dir = store.directory / "posters"
     poster_guard = threading.Lock()
     poster_locks: dict[str, threading.Lock] = {}
@@ -1245,7 +1275,7 @@ def create_app(
                 fail_ts = poster_failures.get(subject_id, 0.0)
                 if fail_ts and now - fail_ts < poster_fail_ttl:
                     return JSONResponse({"detail": "海报暂时无法获取"}, status_code=502)
-            cover = store.watchlist_cover(subject_id)
+            cover = store.watchlist_cover(subject_id) or recent_covers.get(subject_id)
             if not cover:
                 return JSONResponse({"detail": "海报不存在"}, status_code=404)
             if not poster_sem.acquire(timeout=2.0):
